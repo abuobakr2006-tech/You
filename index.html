@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>I love you, Jannat — Canvas Demo</title>
+<style>
+  html,body{height:100%;margin:0;background:#000;overflow:hidden;font-family:system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial;}
+  #ui {
+    position:fixed; left:12px; top:12px; z-index:10; color:#fff; font-size:13px;
+    background:rgba(0,0,0,0.35); padding:8px; border-radius:8px; backdrop-filter:blur(4px);
+  }
+  button{background:#111;color:#fff;border:1px solid rgba(255,255,255,0.08);padding:6px 8px;border-radius:6px;cursor:pointer}
+  button:active{transform:translateY(1px)}
+  input[type=text]{padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.03);color:#fff}
+  #note{opacity:0.8;margin-top:6px;font-size:12px;color:#ddd}
+  canvas{display:block}
+</style>
+</head>
+<body>
+<div id="ui">
+  <label>Phrase: <input id="phrase" type="text" value="I love you, Jannat" /></label>
+  <button id="regen">Regenerate</button>
+  <button id="music">Play Music</button>
+  <button id="screenshot">Save Image</button>
+  <div id="note">Click anywhere for heart bursts. Resize window to adapt.</div>
+</div>
+<canvas id="c"></canvas>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  let dpr = Math.max(1, window.devicePixelRatio || 1);
+
+  function resize() {
+    dpr = Math.max(1, window.devicePixelRatio || 1);
+    canvas.width = Math.floor(window.innerWidth * dpr);
+    canvas.height = Math.floor(window.innerHeight * dpr);
+    canvas.style.width = window.innerWidth + 'px';
+    canvas.style.height = window.innerHeight + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    rebuildText();
+  }
+  window.addEventListener('resize', resize);
+
+  // Offscreen canvas to render text and sample pixels
+  const off = document.createElement('canvas');
+  const offCtx = off.getContext('2d');
+
+  // Settings
+  let particles = [];
+  let sparkles = [];
+  let confetti = [];
+  let hearts = [];
+  let targets = [];
+  const sampleStep = 6;   // smaller => higher resolution and heavier
+  const particleCountLimit = 4500;
+
+  // UI
+  const phraseInput = document.getElementById('phrase');
+  const regenBtn = document.getElementById('regen');
+  const musicBtn = document.getElementById('music');
+  const shotBtn = document.getElementById('screenshot');
+
+  regenBtn.onclick = rebuildText;
+  phraseInput.onkeydown = (e) => { if (e.key === 'Enter') rebuildText(); };
+  shotBtn.onclick = saveImage;
+
+  // Audio (must be user-initiated)
+  let audioCtx = null;
+  let musicPlaying = false;
+  musicBtn.onclick = async () => {
+    if (!audioCtx) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    if (!musicPlaying) {
+      playMelody();
+      musicBtn.textContent = 'Playing...';
+      musicPlaying = true;
+    } else {
+      // Stop by closing (simpler)
+      try { await audioCtx.close(); } catch(e) {}
+      audioCtx = null;
+      musicBtn.textContent = 'Play Music';
+      musicPlaying = false;
+    }
+  };
+
+  function playMelody() {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    const master = audioCtx.createGain(); master.connect(audioCtx.destination);
+    master.gain.value = 0.12;
+    // arpeggio using simple oscillator
+    const notes = [440, 550, 660, 880]; // A4-ish arpeggio
+    notes.forEach((freq, i) => {
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = 'sine';
+      o.frequency.value = freq;
+      o.connect(g); g.connect(master);
+      g.gain.value = 0;
+      const t = now + i * 0.18;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(1, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.7);
+      o.start(t); o.stop(t + 0.75);
+    });
+    // soft drone
+    const o2 = audioCtx.createOscillator();
+    o2.type = 'triangle';
+    o2.frequency.value = 110;
+    const mg = audioCtx.createGain();
+    mg.gain.value = 0.02;
+    o2.connect(mg); mg.connect(master);
+    o2.start(now);
+    o2.stop(now + 6);
+  }
+
+  // Helpers
+  function rand(min, max){ return Math.random() * (max - min) + min; }
+  function choose(arr){ return arr[Math.floor(Math.random()*arr.length)]; }
+
+  // Build targets by drawing text into offscreen canvas and sampling
+  function rebuildText() {
+    targets = [];
+    const phrase = phraseInput.value || "I love you, Jannat";
+    // choose font size based on screen width
+    const baseW = Math.max(600, window.innerWidth);
+    const fontSize = Math.floor(baseW / Math.max(8, phrase.length / 0.9));
+    off.width = Math.floor(window.innerWidth * dpr);
+    off.height = Math.floor(window.innerHeight * dpr);
+    offCtx.clearRect(0,0,off.width,off.height);
+
+    // center text
+    offCtx.fillStyle = 'white';
+    offCtx.textBaseline = 'middle';
+    offCtx.textAlign = 'center';
+    offCtx.font = `bold ${fontSize * dpr}px Georgia, serif`;
+    // draw a subtle shadow for thicker shape
+    offCtx.shadowColor = 'rgba(0,0,0,0.1)';
+    offCtx.shadowBlur = 6 * dpr;
+    const cx = off.width / 2;
+    const cy = off.height / 2.15;
+    offCtx.fillText(phrase, cx, cy);
+
+    // Sample pixels
+    const img = offCtx.getImageData(0,0,off.width,off.height).data;
+    for (let y = 0; y < off.height; y += sampleStep * dpr) {
+      for (let x = 0; x < off.width; x += sampleStep * dpr) {
+        const idx = ( (y * off.width) + x ) * 4 + 3; // alpha channel
+        if (img[idx] > 128) {
+          // convert back to CSS pixels coordinates (scale down by dpr)
+          targets.push({ x: x / dpr, y: y / dpr });
+        }
+      }
+    }
+
+    // Limit number of targets to avoid overload
+    if (targets.length > particleCountLimit) {
+      const down = [];
+      const step = Math.ceil(targets.length / particleCountLimit);
+      for (let i = 0; i < targets.length; i += step) down.push(targets[i]);
+      targets = down;
+    }
+
+    // Create or remap particles
+    if (particles.length === 0) {
+      // initial creation
+      particles = targets.map(t => {
+        const p = new Particle(rand(0, window.innerWidth), rand(window.innerHeight, window.innerHeight*1.8), t.x, t.y);
+        p.vx = rand(-2,2); p.vy = rand(-6,-2);
+        return p;
+      });
+    } else {
+      // update existing or add/remove to match targets
+      const newParticles = [];
+      const N = Math.max(targets.length, particles.length);
+      for (let i = 0; i < N; i++) {
+        const tgt = targets[i % targets.length];
+        if (i < particles.length) {
+          particles[i].setTarget(tgt.x, tgt.y);
+          newParticles.push(particles[i]);
+        } else {
+          newParticles.push(new Particle(rand(0, window.innerWidth), rand(window.innerHeight, window.innerHeight*1.8), tgt.x, tgt.y));
+        }
+      }
+      particles = newParticles;
+    }
+  }
+
+  // Particle class: moves toward its target, draws a little glowing dot
+  class Particle {
+    constructor(x,y,tx,ty){
+      this.x = x; this.y = y;
+      this.tx = tx; this.ty = ty;
+      this.vx = 0; this.vy = 0;
+      this.size = rand(1.2, 2.8);
+      this.h = Math.floor(rand(0, 60)); // hue for color gradient
+      this.delay = rand(0, 80);
+      this.age = 0;
+      this.wobble = rand(0.02,0.06);
+    }
+    setTarget(tx,ty){
+      this.tx = tx; this.ty = ty;
+    }
+    update(dt) {
+      this.age += dt;
+      if (this.delay > 0) { this.delay -= dt*1000; return; }
+      // simple spring to target
+      const dx = this.tx - this.x;
+      const dy = this.ty - this.y;
+      const dist = Math.hypot(dx,dy) || 1;
+      const ax = (dx / dist) * 0.35 * Math.min(6, dist/6);
+      const ay = (dy / dist) * 0.35 * Math.min(6, dist/6);
+      this.vx += ax * dt * 60;
+      this.vy += ay * dt * 60;
+      // damping
+      this.vx *= 0.92; this.vy *= 0.92;
+      // wobble for organic feel
+      this.x += this.vx + Math.sin(this.age * this.wobble) * 0.6;
+      this.y += this.vy + Math.cos(this.age * this.wobble) * 0.6;
+    }
+    draw(ctx) {
+      const grd = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, this.size*6);
+      const color = `hsl(${(this.h + (this.y/6))%360}, 85%, ${20 + (this.size*6)}%)`;
+      grd.addColorStop(0, color);
+      grd.addColorStop(0.45, color);
+      grd.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.beginPath();
+      ctx.fillStyle = grd;
+      ctx.arc(this.x, this.y, this.size*3.5, 0, Math.PI*2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.fillStyle = `hsl(${this.h},80%,60%)`;
+      ctx.arc(this.x, this.y, this.size, 0, Math.PI*2);
+      ctx.fill();
+    }
+  }
+
+  // Sparkle/confetti classes
+  class Spark {
+    constructor(x,y) {
+      this.x = x; this.y = y;
+      this.vx = rand(-2,2); this.vy = rand(-6,-1);
+      this.life = rand(40,90);
+      this.size = rand(0.8,2.6);
+      this.h = Math.random()*360;
+    }
+    update(dt){
+      this.vy += 0.18 * dt * 60;
+      this.vx *= 0.995;
+      this.x += this.vx;
+      this.y += this.vy;
+      this.life -= dt*1000;
+    }
+    draw(ctx){
+      ctx.save();
+      ctx.translate(this.x,this.y);
+      ctx.rotate((this.life%360)/30);
+      ctx.fillStyle = `hsl(${this.h},70%,60%)`;
+      ctx.fillRect(-this.size/2, -this.size/2, this.size, this.size);
+      ctx.restore();
+    }
+  }
+
+  class Heart {
+    constructor(x,y){
+      this.x=x; this.y=y;
+      this.life=1200; // ms
+      this.size = rand(8,26);
+      this.vx = rand(-2,2);
+      this.vy = rand(-6,-1);
+      this.h = rand(330,360);
+    }
+    update(dt){
+      this.vy += 0.08 * dt * 60;
+      this.x += this.vx;
+      this.y += this.vy;
+      this.life -= dt*1000;
+    }
+    draw(ctx){
+      const alpha = Math.max(0, this.life / 1200);
+      ctx.save();
+      ctx.translate(this.x, this.y);
+      ctx.scale(1.0,1.0);
+      ctx.globalAlpha = alpha;
+      ctx.beginPath();
+      const s = this.size;
+      ctx.moveTo(0, 0);
+      ctx.bezierCurveTo(-s*0.5, -s*0.6, -s, s*0.2, 0, s);
+      ctx.bezierCurveTo(s, s*0.2, s*0.5, -s*0.6, 0, 0);
+      ctx.closePath();
+      const g = ctx.createLinearGradient(-s, -s, s, s);
+      g.addColorStop(0, `hsl(${this.h},80%,60%)`);
+      g.addColorStop(1, `hsl(${this.h-20},70%,45%)`);
+      ctx.fillStyle = g;
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // Mouse interactions
+  let mouse = { x: 0, y: 0 };
+  window.addEventListener('mousemove', (e) => {
+    mouse.x = e.clientX; mouse.y = e.clientY;
+  });
+  window.addEventListener('pointerdown', (e) => {
+    burstAt(e.clientX, e.clientY);
+  });
+
+  function burstAt(x,y) {
+    // create many sparks and hearts
+    for (let i=0;i<28;i++) sparkles.push(new Spark(x + rand(-6,6), y + rand(-6,6)));
+    for (let i=0;i<6;i++) hearts.push(new Heart(x + rand(-12,12), y + rand(-6,6)));
+    // repel nearby particles
+    particles.forEach(p => {
+      const dx = p.x - x, dy = p.y - y;
+      const d = Math.hypot(dx,dy);
+      if (d < 120) {
+        const force = (120 - d) / 10;
+        p.vx += (dx / (d || 1)) * force;
+        p.vy += (dy / (d || 1)) * force - 2;
+      }
+    });
+  }
+
+  // Save current canvas as image
+  function saveImage() {
+    const link = document.createElement('a');
+    link.download = 'i-love-you-jannat.png';
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+  }
+
+  // Animated background gradient
+  let bgPhase = 0;
+  function drawBackground(ctx, w, h, t) {
+    bgPhase += 0.002 * t;
+    const g = ctx.createLinearGradient(0,0,w, h);
+    g.addColorStop(0, `hsl(${(210 + Math.sin(bgPhase)*20)},60%,8%)`);
+    g.addColorStop(0.5, `hsl(${(330 + Math.cos(bgPhase*0.9)*30)},70%,12%)`);
+    g.addColorStop(1, `hsl(${(30 + Math.sin(bgPhase*1.3)*40)},75%,10%)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,w,h);
+
+    // subtle moving fog
+    ctx.save();
+    ctx.globalAlpha = 0.08;
+    for (let i=0;i<8;i++) {
+      ctx.beginPath();
+      const cx = (Math.sin(bgPhase*0.7 + i) * 0.5 + 0.5) * w;
+      const cy = (Math.cos(bgPhase*0.5 + i*1.1) * 0.5 + 0.5) * h;
+      const r = Math.max(w,h) * 0.6;
+      const rg = ctx.createRadialGradient(cx, cy, r*0.1, cx, cy, r);
+      rg.addColorStop(0, 'rgba(255,255,255,0.06)');
+      rg.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = rg;
+      ctx.fillRect(0,0,w,h);
+    }
+    ctx.restore();
+  }
+
+  // Main loop
+  let last = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.04, (now - last) / 1000); // clamp dt for stability
+    last = now;
+
+    // clear & background
+    drawBackground(ctx, window.innerWidth, window.innerHeight, dt);
+
+    // draw particles forming text
+    for (let i=0;i<particles.length;i++){
+      particles[i].update(dt);
+    }
+
+    // subtle glow behind the text: combine many large particles
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i=0;i<Math.min(particles.length, 800); i+=4) {
+      particles[i].draw(ctx);
+    }
+    ctx.restore();
+
+    // draw all particles front
+    for (let i=0;i<particles.length;i++){
+      particles[i].draw(ctx);
+    }
+
+    // update sparkles
+    for (let i=sparkles.length-1;i>=0;i--){
+      sparkles[i].update(dt);
+      sparkles[i].draw(ctx);
+      if (sparkles[i].life <= 0 || sparkles[i].y > window.innerHeight + 50) sparkles.splice(i,1);
+    }
+
+    // confetti gentle spawn
+    if (Math.random() < 0.12) {
+      confetti.push(new Spark(rand(0, window.innerWidth), -10));
+    }
+    for (let i=confetti.length-1;i>=0;i--){
+      confetti[i].update(dt);
+      confetti[i].draw(ctx);
+      if (confetti[i].life <= 0 || confetti[i].y > window.innerHeight + 60) confetti.splice(i,1);
+    }
+
+    // hearts
+    for (let i=hearts.length-1;i>=0;i--){
+      hearts[i].update(dt);
+      hearts[i].draw(ctx);
+      if (hearts[i].life <= 0) hearts.splice(i,1);
+    }
+
+    // subtle overlay text highlight effect (makes phrase readable)
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.08;
+    ctx.fillStyle = 'white';
+    // We "repaint" the phrase using the offscreen to add crisp outline glow
+    ctx.drawImage(off, 0, 0, off.width/dpr, off.height/dpr);
+    ctx.restore();
+
+    requestAnimationFrame(loop);
+  }
+
+  // bootstrap
+  resize();
+  requestAnimationFrame(loop);
+
+  // initial small bursts to animate in
+  setTimeout(() => {
+    for (let i=0;i<6;i++) burstAt(window.innerWidth/2 + rand(-140,140), window.innerHeight/2 + rand(-40,40));
+  }, 600);
+
+})();
+</script>
+</body>
+</html>
